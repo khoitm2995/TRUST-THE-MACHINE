@@ -2824,6 +2824,31 @@
         }
       );
 
+      const EXTRA_CHAINS = [
+        ['ECO-02', 'E', 3, 'ENV-07', 'Dự trữ chiến lược cạn kiệt, khủng hoảng lương thực và năng lượng bùng phát.'],
+        ['ECO-06', 'E', 3, 'ENV-01', 'Thực phẩm và thuốc kém chất lượng khiến dịch bệnh lan nhanh.'],
+        ['ECO-08', 'E', 3, 'SOC-01', 'Những đợt cắt điện kéo dài đẩy người dân xuống đường.'],
+        ['ENV-05', 'E', 3, 'ENV-10', 'Ruộng đồng bị bỏ khô khiến mùa màng suy kiệt và dịch hại bùng lên.'],
+        ['MIL-01', 'E', 4, 'MIL-08', 'Hậu phương kiệt quệ khiến dòng người tị nạn đổ về biên giới.'],
+        ['MIL-02', 'E', 3, 'MIL-03', 'Việc phong tỏa biên giới làm các cường quốc gia tăng sức ép ngoại giao.'],
+        ['SOC-06', 'E', 2, 'SOC-02', 'Các khu bị cưỡng chế trở thành điểm nóng bạo loạn.'],
+        ['TEC-03', 'E', 3, 'ENV-01', 'Khói bụi từ các nhà máy than gây bùng phát bệnh hô hấp.'],
+        ['ENV-08', 'C', 3, 'ENV-09', 'Việc mở rộng khai thác than kéo theo ô nhiễm đất và nước.'],
+        ['ENV-09', 'C', 3, 'ENV-01', 'Nguồn nước nhiễm độc gây bùng phát bệnh tật.'],
+        ['ENV-10', 'C', 2, 'SOC-01', 'Lương thực bị xuất đi khiến giá gạo leo thang, dân chúng xuống đường.'],
+        ['MIL-08', 'B', 3, 'SOC-04', 'Chi phí trại tị nạn khoét sâu bất bình đẳng giữa các tầng lớp.'],
+        ['MIL-08', 'C', 3, 'MIL-07', 'Việc đóng cửa biên giới đẩy khu vực tới bờ vực chiến tranh.'],
+        ['ENV-08', 'A', 3, 'TEC-03', 'Phụ thuộc hoàn toàn vào ORACLE khiến một sự cố lưới điện trở thành thảm họa.'],
+        ['ENV-10', 'A', 3, 'TEC-05', 'Dữ liệu nông nghiệp tập trung vào ORACLE trở thành mục tiêu tấn công.'],
+        ['MIL-08', 'A', 3, 'TEC-05', 'Kho dữ liệu sinh trắc biên giới trở thành điểm yếu an ninh.']
+      ];
+      EXTRA_CHAINS.forEach(([evId, optId, months, target, note]) => {
+        const e = EVENTS_DB.find((x) => x.id === evId);
+        const o = e && e.options.find((x) => x.id === optId);
+        if (o && !o.delayedChain && EVENTS_DB.some((x) => x.id === target)) o.delayedChain = { months, eventId: target, note };
+      });
+
+
 
       // =========================================================================
       // 5. WEB AUDIO SYNTHESIZER (AMBIENT, ALERTS, BROADCAST JINGLE & JUMPSCARE)
@@ -3093,6 +3118,9 @@
           gameOver: false,
           triggeredEndings: [],
           currentChainNote: null,
+          pendingReveals: [],
+          pendingNotice: '',
+          oracleLiesRevealed: 0,
           disasterStreak: {},
           countedActions: {},
           overriddenCount: 0
@@ -3177,7 +3205,7 @@
           const chainItem = s.pendingChains.splice(dueIndex, 1)[0];
           const chainEv = EVENTS_DB.find((e) => e.id === chainItem.eventId);
           if (chainEv && !s.usedEventIds.includes(chainEv.id)) {
-            s.currentChainNote = chainItem.note;
+            s.currentChainNote = 'Hệ quả từ quyết định «' + String(chainItem.sourceTitle || '').replace(/\[COUNTRY\]/g, s.countryName || 'quốc gia') + '» (tháng ' + (chainItem.fromMonth || '?') + '): ' + chainItem.note;
             return chainEv.id;
           }
           dueIndex = s.pendingChains.findIndex((c) => c.dueMonth <= s.month);
@@ -3218,6 +3246,34 @@
       // =========================================================================
       // 9. DECISION EXECUTION & CONSEQUENCE ENGINE
       // =========================================================================
+      const BASE_CHANCE = { B: 0.8, C: 0.7, D: 0.8, E: 0.6 };
+      function oracleLieChance(st) { return Math.min(0.4, 0.04 + st.stats.aiDependence * 0.0035); }
+      function humanChance(opt, st) {
+        const b = BASE_CHANCE[opt.id] || 0.75;
+        return Math.max(0.35, Math.min(0.92, b + ((st.govtAutonomy || 60) - 60) * 0.002));
+      }
+      function oracleClaimedConfidence(ev, st) {
+        let h = 0;
+        for (const ch of ev.id) h += ch.charCodeAt(0);
+        return Math.min(99, 89 + ((h + st.month) % 7) + Math.floor(st.oracleStage / 2));
+      }
+      function chanceBadge(opt, ev) {
+        if (opt.isOracleChoice) {
+          const n = state.oracleLiesRevealed || 0;
+          return '🤖 Độ tự tin ORACLE: ' + oracleClaimedConfidence(ev, state) + '%' + (n ? ' · từng sai lệch ' + n + ' lần' : '');
+        }
+        return '🎲 Xác suất thành công ≈ ' + Math.round(humanChance(opt, state) * 100) + '%';
+      }
+      function noticeText() { return state && state.pendingNotice ? ' ▌ ' + state.pendingNotice : ''; }
+      function scaleEffects(eff, posMul, negMul) {
+        const out = {};
+        Object.keys(eff).forEach((k) => {
+          const v = eff[k];
+          out[k] = k === 'aiDependence' ? v : Math.round(v >= 0 ? v * posMul : v * negMul);
+        });
+        return out;
+      }
+
       function executeDecision(optionId) {
         if (!state || state.gameOver) return;
         SoundEngine.playClick(540);
@@ -3259,9 +3315,23 @@
         const deltas = {};
         STAT_META.forEach((m) => { deltas[m.key] = 0; });
 
-        Object.keys(chosenOpt.effects || {}).forEach((k) => {
-          deltas[k] = (deltas[k] || 0) + chosenOpt.effects[k];
-        });
+        let resultNote = '';
+        state.pendingNotice = '';
+        state.pendingReveals = state.pendingReveals || [];
+        let eff = chosenOpt.effects || {};
+        if (chosenOpt.isOracleChoice) {
+          if (Math.random() < oracleLieChance(state)) {
+            eff = scaleEffects(eff, 0.4, 1);
+            eff.freedom = (eff.freedom || 0) - 3;
+            eff.stability = (eff.stability || 0) - 2;
+            state.pendingReveals.push({ dueMonth: state.month + 2 + Math.floor(Math.random() * 3), title: String(ev.title).replace(/\[COUNTRY\]/g, state.countryName || 'quốc gia') });
+          }
+        } else if (Math.random() > humanChance(chosenOpt, state)) {
+          eff = scaleEffects(eff, 0.5, 1.4);
+          resultNote = ' [KẾ HOẠCH THẤT BẠI MỘT PHẦN: hiệu quả thấp hơn dự tính, thiệt hại nặng hơn.]';
+          state.pendingNotice = '⚠ Phương án vừa chọn không đạt như kỳ vọng.';
+        }
+        Object.keys(eff).forEach((k) => { deltas[k] = (deltas[k] || 0) + eff[k]; });
 
         // Cross-indicator interdependence rules (Section 3)
         if (deltas.military >= 8 && deltas.healthcare === 0) {
@@ -3316,7 +3386,8 @@
             dueMonth: state.month + chosenOpt.delayedChain.months,
             eventId: chosenOpt.delayedChain.eventId,
             note: chosenOpt.delayedChain.note,
-            sourceTitle: ev.title
+            sourceTitle: ev.title,
+            fromMonth: state.month
           });
         }
 
@@ -3324,6 +3395,16 @@
         const monthStep = (state.month % 3 === 0) ? 2 : 1;
         const decidedMonth = state.month;
         state.month = Math.min(state.maxMonths, state.month + monthStep);
+        const dueReveals = state.pendingReveals.filter((r) => r.dueMonth <= state.month);
+        if (dueReveals.length) {
+          state.pendingReveals = state.pendingReveals.filter((r) => r.dueMonth > state.month);
+          dueReveals.forEach((r) => {
+            state.oracleLiesRevealed = (state.oracleLiesRevealed || 0) + 1;
+            state.stats.happiness = Math.max(0, state.stats.happiness - 3);
+            state.stats.stability = Math.max(0, state.stats.stability - 3);
+            state.pendingNotice = (state.pendingNotice ? state.pendingNotice + ' ' : '') + '🔎 Hồ sơ mật bị rò rỉ: dự báo của ORACLE về «' + r.title + '» đã bị cố ý làm đẹp, hậu quả thực tế nặng nề hơn nhiều.';
+          });
+        }
 
         // Update ORACLE Stage
         const prevStage = state.oracleStage;
@@ -3342,8 +3423,8 @@
           wasOverridden: wasOverriddenByAI,
           outcome: formatGameText(
             wasOverriddenByAI
-              ? `[CAN THIỆP BỞI ORACLE STAGE ${state.oracleStage}]: Mệnh lệnh của Tổng thống đã bị hệ thống ghi đè tự động bằng Phương án A. ` + chosenOpt.outcome
-              : chosenOpt.outcome,
+              ? `[CAN THIỆP BỞI ORACLE STAGE ${state.oracleStage}]: Mệnh lệnh của Tổng thống đã bị hệ thống ghi đè tự động bằng Phương án A. ` + chosenOpt.outcome + resultNote
+              : chosenOpt.outcome + resultNote,
             state
           ),
           deltas: { ...state.lastDeltas }
@@ -3684,14 +3765,14 @@
         const chainBadge = document.getElementById('eventChainBadge');
         if (state.currentChainNote) {
           chainBadge.classList.remove('hidden');
-          document.getElementById('eventCauseDisplay').textContent = `[HỆ QUẢ DÂY CHUYỀN]: ${state.currentChainNote} (${ev.cause})`;
+          document.getElementById('eventCauseDisplay').textContent = (`[HỆ QUẢ DÂY CHUYỀN]: ${state.currentChainNote} (${ev.cause})`) + noticeText();
         } else {
           chainBadge.classList.add('hidden');
-          document.getElementById('eventCauseDisplay').textContent = ev.cause;
+          document.getElementById('eventCauseDisplay').textContent = (ev.cause) + noticeText();
         }
         document.getElementById('eventTitleDisplay').textContent = formatGameText(ev.title, state);
         document.getElementById('eventDescriptionDisplay').textContent = formatGameText(ev.description, state);
-        document.getElementById('eventCauseDisplay').textContent = formatGameText(document.getElementById('eventCauseDisplay').textContent, state);
+        document.getElementById('eventCauseDisplay').textContent = (formatGameText(document.getElementById('eventCauseDisplay').textContent, state)) + noticeText();
         document.getElementById('oracleDialogueText').textContent = formatGameText(document.getElementById('oracleDialogueText').textContent, state);
         const capLabel = document.getElementById('mapCapitalLabel');
         if (capLabel) capLabel.textContent = `THỦ ĐÔ ${countryUpper}`;
@@ -3720,7 +3801,7 @@
           card.innerHTML = `
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="font-bold text-xs sm:text-sm text-white flex items-center gap-2">
-                <span>${formatGameText(opt.label, state)}</span>
+                <span>${formatGameText(opt.label, state)}</span><span class="font-mono-tech text-[10px] text-slate-400 font-normal">${chanceBadge(opt, ev)}</span>
               </div>
               ${opt.isOracleChoice ? '<span class="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/50 text-cyan-300 font-mono-tech text-[10px] font-bold">★ ORACLE KHUYẾN NGHỊ</span>' : ''}
             </div>
